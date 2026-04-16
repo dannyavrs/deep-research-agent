@@ -1,0 +1,27 @@
+# deep-research-agent
+
+Open-source deep research agent: LangGraph + Deep Agents, `langgraph dev` + LangSmith tracing. Read `CHANGELOG.md` first for cross-session continuity.
+
+## Quick reference
+
+- **Stack:** Python 3.11+, `langgraph` + `deepagents`, `langchain-openrouter` (`ChatOpenRouter`), `langchain-tavily`, LangSmith
+- **Models:** main agent `deepseek/deepseek-v3.2`, subagents `nvidia/nemotron-3-super-120b-a12b` (swappable via `.env`)
+- **Dev runtime:** `langgraph dev` with explicit `AsyncSqliteStore` → `./langgraph.db`. See `graph.py:_open_store()`.
+- **Commands:** `uv sync` | `langgraph dev` | `pytest`
+- **Env vars:** see `.env.example`
+- **Specs:** `docs/requirements.md`, `docs/design.md`, `docs/tasks.md`
+
+## Architecture invariants
+
+- **Four-node outer graph:** `input_guardrails -> clarify_gate -> deep_agent -> write_report`. Don't add a fifth without updating `docs/design.md`.
+- **Filesystem-first:** subagents write full content to files, return only a one-line summary. Non-negotiable.
+- **`/scratch/*` -> ephemeral (StateBackend), `/knowledge/*` -> persistent (StoreBackend/SqliteStore).** No third category.
+- **Guardrails are structural, not promptual.** Clarify gate, iteration cap, wall-clock timeout enforced in code.
+
+## Code style
+
+Absolute imports from `deep_research_agent.*`. Type hints on public functions. Pydantic for state. Fail loud for programmer errors, soft for transient external. Minimal comments. `ruff` for lint/format.
+
+## Before writing code
+
+Invoke the matching `langchain-skills` plugin skill — see `docs/skill-mapping.md` for the table. Scope guardrails and out-of-scope items are in `docs/scope-guardrails.md`.

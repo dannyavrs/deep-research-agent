@@ -1,0 +1,42 @@
+[project]
+name = "deep-research-agent"
+version = "0.1.0"
+description = "Open-source deep research agent built with LangGraph + Deep Agents. Thesis: open middleware (filesystem, subagents, todo list) beats closed Deep Research modes on transparency, portability, and cost."
+readme = "README.md"
+requires-python = ">=3.11"
+authors = [
+    { name = "Danny Avraham" },
+]
+dependencies = [
+    "langchain>=1.0,<2.0",
+    "langchain-core>=1.0,<2.0",
+    "deepagents",
+    "langgraph",
+    "langgraph-checkpoint-sqlite",
+    "langgraph-cli[inmem]",
+    "langchain-openrouter",
+    "langchain-tavily",
+    "langsmith>=0.3.0",
+    "python-dotenv",
+    "pydantic",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest",
+    "ruff",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/deep_research_agent"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "W"]

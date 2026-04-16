@@ -1,0 +1,103 @@
+# deep-research-agent
+
+An AI agent with **persistent, infinite memory** — built with [LangGraph](https://github.com/langchain-ai/langgraph) + [Deep Agents](https://github.com/langchain-ai/deep-agents), deployed via `langgraph dev`.
+
+## The thesis
+
+Every AI assistant today has the same problem: clear the context and it forgets everything. ChatGPT, Claude, Gemini — they all start from scratch every session.
+
+This agent doesn't. It writes knowledge to a filesystem and reads it back on demand. Session 10 is smarter than session 1 because it has 10 sessions of accumulated, organized knowledge it can browse selectively — **without stuffing everything into the context window at once**.
+
+The key ideas:
+- **Progressive disclosure** — the agent uses `ls`, `read_file`, `grep` to fetch relevant context on demand, not load everything at once
+- **Two-tier storage** — `/scratch/` for ephemeral working memory, `/knowledge/` for persistent long-term memory backed by SQLite
+- **Filesystem-first** — subagents write full findings to files and return one-line summaries, keeping the planner's context small
+
+## How it works
+
+```
+START → deep_agent → write_report → END
+```
+
+1. Agent checks `/knowledge/topics/` for prior research on the topic
+2. Reads any relevant topic notes from past sessions
+3. Plans research only for gaps in existing knowledge
+4. Delegates to researcher subagents (Tavily web search)
+5. Synthesizes combining existing knowledge + new findings
+6. `write_report` saves the report + distilled topic notes for future sessions
+
+## Demo: cross-session knowledge reuse
+
+**Session 1** — "What is LangGraph?" (cold start, no prior knowledge)
+- `ls /knowledge/topics/` → empty
+- Researches from scratch, saves `langgraph.md` topic notes
+- **17 seconds, 34K tokens**
+
+**Session 2** — "Compare LangGraph and CrewAI" (warm start)
+- `ls /knowledge/topics/` → finds `langgraph.md`
+- `read_file /knowledge/topics/langgraph.md` → loads prior knowledge
+- Only researches **CrewAI** (already knows LangGraph)
+- **33 seconds, 63K tokens** — skipped half the research
+
+Each session makes the next one faster and cheaper.
+
+## Quickstart
+
+```bash
+# Clone and install
+git clone <repo-url>
+cd deep-research-agent
+uv sync
+
+# Configure
+cp .env.example .env
+# Fill in: OPENROUTER_API_KEY, TAVILY_API_KEY, LANGSMITH_API_KEY
+
+# Run
+langgraph dev
+```
+
+## Tech stack
+
+| Component | Choice | Why |
+|-----------|--------|-----|
+| Framework | LangGraph + Deep Agents | Filesystem middleware, subagent delegation, todo planning — all built-in |
+| Models | Gemini 2.5 Flash (via OpenRouter) | 363 tok/s, $0.15/$0.60 per MTok — fast enough for 7+ LLM calls per cycle |
+| Search | Tavily | Clean API, good results, LangChain integration |
+| Persistence | AsyncSqliteStore | `langgraph dev`-compatible, survives restarts |
+| Tracing | LangSmith | Full visibility into every LLM call and tool use |
+
+Models are swappable via `.env` (`MAIN_AGENT_MODEL`, `SUBAGENT_MODEL`).
+
+## Architecture
+
+```
+src/deep_research_agent/
+├── graph.py              # outer StateGraph, store wiring
+├── state.py              # ResearchState schema
+├── models.py             # ChatOpenRouter model factories
+├── nodes/
+│   ├── deep_agent_node.py    # planner + create_deep_agent assembly
+│   └── write_report.py       # report + topic notes persistence
+├── middleware/
+│   ├── filesystem.py         # CompositeBackend: /scratch/ → ephemeral, /knowledge/ → persistent
+│   └── guardrails.py         # iteration cap on subagent calls
+├── subagents/
+│   └── researcher.py         # Tavily search + file-write contract
+└── tools/
+    └── tavily.py             # TavilySearch wrapper
+```
+
+## What I learned building this
+
+See [`docs/phase2-walkthrough.md`](./docs/phase2-walkthrough.md) for the full story — 8 bugs found and fixed, 3 model pivots, and the realization that the moat isn't the search loop, it's the persistent knowledge layer.
+
+Key lessons:
+- **Model latency matters more than per-token cost.** DeepSeek V3.2 is cheap but 20-40s per call through OpenRouter. Gemini Flash is slightly more expensive but 10x faster — and total cost is lower because context doesn't accumulate while waiting.
+- **The Deep Agents framework handles the hard parts.** FilesystemMiddleware, SubAgentMiddleware, TodoListMiddleware, SummarizationMiddleware — all auto-included. You configure, not implement.
+- **CompositeBackend strips route prefixes.** If your route is `/knowledge/`, then `StoreBackend` sees keys without that prefix. This cost hours of debugging.
+- **Prompt engineering for tool use is fragile.** Gemini Flash ignores instructions unless they're at the top, capitalized, and explicit. "IMPORTANT: Your VERY FIRST action must ALWAYS be: ls /knowledge/topics/" works. A polite suggestion in a subsection doesn't.
+
+## License
+
+MIT
