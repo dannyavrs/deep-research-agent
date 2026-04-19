@@ -17,6 +17,7 @@ Open-source deep research agent: LangGraph + Deep Agents, `langgraph dev` + Lang
 - **Filesystem-first:** subagents write full content to files, return only a one-line summary. Non-negotiable.
 - **`/scratch/*` -> ephemeral (StateBackend), `/knowledge/*` -> persistent (StoreBackend/SqliteStore).** No third category.
 - **Topic memory is retrieved via `/knowledge/topics/_index.md`, never via `ls`.** The index is the authoritative table of contents; topic files are the content. Planner's first action is `read_file` on the index, then `read_file` on the specific slug(s) it needs.
+- **Notes are immutable; the corpus accumulates.** Slugs encode `<topic>-<section>-<YYYY-MM-DD>`. `write_report` never overwrites — on collision it allocates a `-2` disambiguator. Each session ADDS notes that can cite prior notes via the `references` frontmatter field. The moat is accumulation across sessions, not per-run research quality (Perplexity/Gemini are better at the raw research part).
 - **Guardrails are structural, not promptual.** Clarify gate, iteration cap, wall-clock timeout enforced in code.
 
 ## Code style

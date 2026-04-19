@@ -4,6 +4,129 @@ Cross-session notes so the next Claude Code session can pick up where the last o
 
 ---
 
+## 2026-04-19 (session 5) — Reframe: no-overwrite, decomposition, accumulation-is-the-moat
+
+Session 4's e2e showed the cross-session memory mechanism worked but the *cost story* didn't (S2 was 4× slower than S1). Session 5 reframes the thesis and re-tunes to match it.
+
+### The reframe
+
+The raw research capability is commoditized — Perplexity, Gemini Deep Research, ChatGPT Deep Research are better at it. The differentiator has to be the **durable, addressable, cross-referenced corpus that accumulates over sessions**, not the search loop itself.
+
+Concrete implications:
+- Notes are immutable. Each research run ADDS notes; it does not modify prior ones.
+- Slugs carry dates: `<topic>-<section>-<YYYY-MM-DD>`. No collisions across sessions.
+- One note per distinct (topic, section) pair — never a compound slug.
+- Notes cite prior notes via a `references` frontmatter field, making the corpus a graph.
+- Collision policy: `_allocate_unique_slug` appends `-2`, `-3`, ... (belt-and-suspenders; planner should generate unique slugs on its own).
+
+### Shipped
+
+- **Planner prompt rewrite** (`src/deep_research_agent/nodes/deep_agent_node.py`) — tightened to an explicit 5-step sequence: read index → plan with write_todos → delegate via task → mandatory prose synthesis → mandatory JSON block with decomposed notes. "Today is <date>" injected at build time so slugs can include the date. Multiple calibration runs — a first attempt produced a 3.5s bailed run where the planner read the empty index and stopped; tightened to imperative "MUST execute every step" language.
+- **`write_report.py` rewrite** — new frontmatter schema (`slug`, `topic`, `section`, `description`, `created`, `sources`, `references`); no-overwrite collision via `_allocate_unique_slug`; wider index table (`| slug | topic | section | description | created |`).
+- **Tests** (`tests/test_topic_index.py`) — 6 tests covering the new schema + no-overwrite policy. All pass.
+- **Specs updated** — `docs/design.md` §Data model + §Data flow step 6 + §Decisions-that-refine #8 reflect the reframe. `CLAUDE.md` architecture invariants gain the immutability rule. `docs/scope-guardrails.md` gains two guardrails ("no overwrites, ever" and "the moat is the corpus, not the search loop").
+
+### E2E results — all 5 criteria pass
+
+Clean `langgraph.db` (prior renamed to `langgraph.db.bak-20260419T201004Z`). Same query pair as session 4.
+
+| | S1 (session 4, old prompt) | S2 (session 4) | S1 (session 5, new prompt) | **S2 (session 5, new prompt)** |
+|---|---|---|---|---|
+| Elapsed | 25.5s | 107.4s | 23.1s | **20.1s** |
+| LLM calls | 6 | 46 | 19 | **11** |
+| Subagent `task` | 1 | 6 | 4 | **2** |
+| Total tokens | 31K | 322K | 86K | **57K** |
+| Notes written | 1 compound | 1 (overwrote S1) | 4 decomposed | 2 (referencing S1 by slug) |
+| Total corpus size after both sessions | — | 1 note | — | **6 notes** |
+
+Criteria:
+- ✅ S1 decomposes a 4-area query into 4 notes with proper frontmatter + index.
+- ✅ S2's first tool call is `read_file /knowledge/topics/_index.md`.
+- ✅ S2's second and third tool calls are targeted `read_file` on the two relevant prior notes.
+- ✅ S2 delegates fewer subagent calls than S1 (2 vs 4).
+- ✅ S2's prose report cites S1 notes by slug (*"as established in `ai-agent-deployment-sandboxing-2026-04-19`..."*), and its frontmatter `references` field lists them.
+
+### Quality gaps worth naming (not blockers)
+
+1. **S2 generated the same slugs as S1** instead of meaningfully different ones (e.g., `...-deep-...` or `...-update-...`). The writer's `-2` disambiguator rescued this — a belt-and-suspenders, not a feature. Prompt tuning follow-up: instruct the planner to pick a different section suffix when deepening vs first-researching.
+2. **`sources` field sometimes contains non-URLs** — one S1 note had `/scratch/sandboxing.md` (an internal file path) as a "source", another had a keyword string. The researcher subagent or planner isn't cleanly extracting URLs from tavily hits. Prompt tuning follow-up.
+3. **Index grows without pruning.** After 10 sessions on the same topic area the index has 10+ rows for the same `(topic, section)`. A future pass needs a summarization / consolidation step, but not yet.
+
+### What this actually demonstrates
+
+The "moat is accumulation" framing is now structurally true, not just rhetorical. After two sessions the corpus has 6 immutable, dated, cross-referenced notes — each one addressable by slug, each one citable by later sessions. Session 2 was both cheaper and produced durable artifacts that build on session 1's work. That's the honest v1.1 story.
+
+LangSmith traces:
+- v11c S1: filter `v11-e2e-1c` in project `deep-research-agent`
+- v11c S2: filter `v11-e2e-2c` in project `deep-research-agent`
+
+---
+
+## 2026-04-19 (session 4) — Phase 2.5 (v1.1 topic index) code complete; e2e run surfaces 2 known tuning gaps
+
+See `docs/phase2.5-walkthrough.md` for the full narrative. Summary here.
+
+### Problem
+
+At five topics, `ls /knowledge/topics/` is fine. At fifty, the agent either reads too many files (context bloat) or guesses wrong from filenames (silent moat failure — the knowledge exists but retrieval misses it). Staleness wasn't visible at read time either — there was no way for the planner to know a topic note was weeks old and worth re-verifying.
+
+### Shipped
+
+- **Specs** (commit `be4756e`, `docs: plan v1.1 topic index feature`): updates to `docs/design.md` (§Data model gains `_index.md` + frontmatter subsection + overwrite-and-update policy; §Data flow step 6; §Decisions-that-refine #7), `docs/tasks.md` (new Phase 2.5 with 6 subtasks + verify; note at top of Phase 3 narrowing v1-ship scope to 3.1 + 3.7), `CLAUDE.md` (new architecture invariant), `docs/scope-guardrails.md` (two exclusions for ls / grep / FTS5 / semantic splits), and the source-of-truth `v1.1-topic-index-spec.md`.
+- **Code** (commit `6db4cd6`, `feat: topic index replaces ls for memory retrieval`):
+  - `write_report.py` — `_serialize_frontmatter`, `_update_topic_index` (read-parse-upsert-write, sorted by `last_updated` desc), `_parse_index_rows`, `_serialize_index`. `write_report_node` now prepends frontmatter to topic bodies, overwrites on slug collision (retiring the `-{iso}` suffix), and calls `_update_topic_index` per topic write. Skips topic entries missing `slug`/`description`/`note` to avoid partial index rows.
+  - `deep_agent_node.py` — planner's first-action instruction swapped from `ls /knowledge/topics/` to `read_file /knowledge/topics/_index.md`, with guidance about using descriptions for relevance and `last_updated` for staleness. JSON synthesis block extended with a `description` field.
+- **Tests** — new `tests/test_topic_index.py` with 5 cases (single write, two topics, same-slug update, persistence across store reopen, YAML-validity). 12/12 tests pass; ruff clean.
+
+### Bugs + gotchas encountered
+
+1. **YAML auto-coerces `YYYY-MM-DD` to `datetime.date`.** Test 5 initially asserted the parsed `last_updated` equal to a string — PyYAML returned a `date` object. Fix: compare `str(parsed["last_updated"])`. Robust to either form.
+2. **Ruff `E501` on the planner prompt template.** The JSON example `description` was too long as a single Python source line, and the sources-filter used a too-long ternary. Fix: split the ternary into `if/else`; shortened the example description text.
+3. **Session 2 wrote an empty report file.** Planner's final assistant message was pure JSON (no prose preamble), so `_strip_topic_notes_block` left nothing behind. Root cause: the planner is told to *end* with JSON but not required to write prose first. Deferred as a prompt-tuning follow-up (not a structural v1.1 bug).
+4. **Saved topic note has `sources: []`.** Planner never populated sources despite URL-rich tavily results. Root cause: `sources` is handled on the writing side but not requested in the JSON-block example in the planner prompt. Deferred as a prompt-tuning follow-up.
+5. **Empty-index-on-first-run is not a bug** — it was worth verifying. Session 1's `read_file` on the non-existent index returned an error; the planner shrugged and proceeded to plan fresh, as the prompt instructs. Graceful-degradation path works without code-level error handling.
+
+### End-to-end verification
+
+Clean `langgraph.db` (original renamed to `langgraph.db.bak-20260419T181039Z`). Two queries per the v1.1 spec:
+
+- S1: *"How are companies deploying AI agents in production as of April 2026? Focus on architectural patterns — sandboxing, credential management, subagent orchestration, observability."*
+- S2: *"Deep dive into sandboxing and credential management specifically, building on what I already know about the 2026 agent deployment landscape."*
+
+| | S1 | S2 |
+|---|---|---|
+| Elapsed | 25.5s | 107.4s |
+| LLM calls | 6 | 46 |
+| Tool calls | 4 | 39 |
+| Subagent `task` calls | **1** | **6** |
+| Total tokens | 30.9K | 322.2K |
+
+Criteria pass/fail:
+
+- ✅ S1 writes report + topic note with valid YAML frontmatter + index
+- ✅ S2's first tool call is `read_file /knowledge/topics/_index.md`
+- ✅ S2's second tool call is a targeted `read_file` of the relevant slug (`ai-agent-deployment-2026.md`)
+- ❌ S2 delegated *more* subagent calls than S1 (6 vs 1) — opposite of the expected 1-2 vs 3-5
+- ✅ S2 overwrote the same slug in place (v1.1 policy), building on S1 baseline; index still has one row
+
+### Key finding: criterion 4 failure is a planner-fan-out issue, not an index bug
+
+Memory reuse worked — S2 read the index, read the relevant topic file, and built on S1's baseline. But the planner's "deep dive" response was to write a 7-item todo list and fan out 6 subagents, not to trim scope. The cross-session knowledge reuse mechanism is robust; the *cost reduction* narrative is query-shape-dependent and needs qualification in the README. Tracked as a Phase 2.8-style prompt-tuning follow-up.
+
+### What's open for the next session
+
+1. Prose-synthesis-before-JSON prompt tuning (fixes empty S2 report).
+2. Populate `sources` in the synthesis JSON (fixes empty `sources: []`).
+3. Calibrate planner fan-out so "deep dive" doesn't trigger 6-subagent expansion when the existing note already covers the area.
+4. After tuning: re-run the same e2e pair, confirm criterion 4 flips to pass, then update README (honest How-it-works + demo narrative) and close the v1.1 ship with a final `docs: v1.1 ship notes` commit.
+5. Current branch is 2 commits ahead of `origin/main`, unpushed. Decision on push is deferred until the tuning loop completes.
+
+LangSmith traces for the e2e:
+- Session 1: https://smith.langchain.com/o/2004781b-cbb7-48b4-b649-ec41933dd870/projects/p/a733a25d-fed9-412c-a497-0c71e495be88/r/019da64b-c62f-7db2-9af6-e663cfc2fb4c
+- Session 2: https://smith.langchain.com/o/2004781b-cbb7-48b4-b649-ec41933dd870/projects/p/a733a25d-fed9-412c-a497-0c71e495be88/r/019da64c-6e39-7150-86bc-af75043711c2
+
+---
+
 ## 2026-04-16 (session 3) — Phase 2 complete + v1 shipped
 
 ### Shipped

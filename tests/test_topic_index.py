@@ -1,4 +1,4 @@
-"""Tests for the v1.1 topic index (`/knowledge/topics/_index.md`) and frontmatter."""
+"""Tests for the v1.1 topic index, frontmatter, and no-overwrite policy."""
 
 import asyncio
 import json
@@ -26,98 +26,123 @@ async def _open_store(db_path: Path) -> AsyncSqliteStore:
 
 
 def _agent_response(topic_notes: list[dict]) -> str:
-    return f"Final report body.\n\n```json\n{json.dumps({'topic_notes': topic_notes})}\n```"
+    return (
+        "Final prose report here.\n\n"
+        "```json\n" + json.dumps({"topic_notes": topic_notes}) + "\n```"
+    )
 
 
 async def _write_once(store, topic_notes: list[dict]) -> None:
     await write_report_node({"agent_response": _agent_response(topic_notes)}, store)
 
 
-def _count_data_rows(content: str) -> list[tuple[str, str, str]]:
-    rows: list[tuple[str, str, str]] = []
+def _data_rows(content: str) -> list[tuple[str, ...]]:
+    rows: list[tuple[str, ...]] = []
     for raw in content.splitlines():
         line = raw.strip()
         if not line.startswith("|"):
             continue
-        cells = [c.strip() for c in line.strip("|").split("|")]
-        if cells == ["slug", "description", "last_updated"]:
+        cells = tuple(c.strip() for c in line.strip("|").split("|"))
+        if cells == ("slug", "topic", "section", "description", "created"):
             continue
         if all(set(c) <= set("-: ") for c in cells):
             continue
-        rows.append(tuple(cells))  # type: ignore[arg-type]
+        rows.append(cells)
     return rows
 
 
-def test_single_write_creates_one_index_row(tmp_path):
+def _make_note(
+    slug,
+    topic,
+    section,
+    note="body",
+    description="desc",
+    sources=None,
+    references=None,
+):
+    return {
+        "slug": slug,
+        "topic": topic,
+        "section": section,
+        "description": description,
+        "note": note,
+        "sources": sources or [],
+        "references": references or [],
+    }
+
+
+def test_single_write_creates_one_index_row_with_topic_and_section(tmp_path):
     async def run():
         store = await _open_store(tmp_path / "db.sqlite")
         await _write_once(
             store,
             [
-                {
-                    "slug": "langgraph",
-                    "description": "StateGraph and checkpointer basics",
-                    "note": "LangGraph models workflows as state machines...",
-                    "sources": ["https://langchain-ai.github.io/langgraph/"],
-                }
+                _make_note(
+                    "ai-deploy-sandboxing-2026-04-19",
+                    "ai-deploy",
+                    "sandboxing",
+                    description="sandbox patterns",
+                )
             ],
         )
         item = await store.aget(STORE_NAMESPACE, TOPIC_INDEX_KEY)
-        assert item is not None, "Index was not written"
-        rows = _count_data_rows(file_data_to_string(item.value))
+        assert item is not None
+        rows = _data_rows(file_data_to_string(item.value))
         assert len(rows) == 1
-        slug, description, last_updated = rows[0]
-        assert slug == "langgraph"
-        assert description == "StateGraph and checkpointer basics"
-        assert last_updated == datetime.now(UTC).strftime("%Y-%m-%d")
+        slug, topic, section, description, created = rows[0]
+        assert slug == "ai-deploy-sandboxing-2026-04-19"
+        assert topic == "ai-deploy"
+        assert section == "sandboxing"
+        assert description == "sandbox patterns"
+        assert created == datetime.now(UTC).strftime("%Y-%m-%d")
 
     asyncio.run(run())
 
 
-def test_two_topics_produce_two_rows(tmp_path):
+def test_decomposition_writes_multiple_rows(tmp_path):
+    """One query that emits 4 topic_notes produces 4 rows."""
+
     async def run():
         store = await _open_store(tmp_path / "db.sqlite")
         await _write_once(
             store,
             [
-                {"slug": "langgraph", "description": "d1", "note": "n1"},
-                {"slug": "crewai", "description": "d2", "note": "n2"},
+                _make_note("ai-deploy-sandboxing-2026-04-19", "ai-deploy", "sandboxing"),
+                _make_note("ai-deploy-credentials-2026-04-19", "ai-deploy", "credentials"),
+                _make_note("ai-deploy-orchestration-2026-04-19", "ai-deploy", "orchestration"),
+                _make_note("ai-deploy-observability-2026-04-19", "ai-deploy", "observability"),
             ],
         )
         item = await store.aget(STORE_NAMESPACE, TOPIC_INDEX_KEY)
-        rows = _count_data_rows(file_data_to_string(item.value))
-        slugs = sorted(row[0] for row in rows)
-        assert slugs == ["crewai", "langgraph"]
-        assert len(rows) == 2
+        rows = _data_rows(file_data_to_string(item.value))
+        assert len(rows) == 4
+        sections = sorted(row[2] for row in rows)
+        assert sections == ["credentials", "observability", "orchestration", "sandboxing"]
 
     asyncio.run(run())
 
 
-def test_same_slug_update_keeps_single_row(tmp_path):
+def test_same_slug_never_overwrites(tmp_path):
+    """Second write with same slug must NOT overwrite — it gets a disambiguator suffix."""
+
     async def run():
         store = await _open_store(tmp_path / "db.sqlite")
-        await _write_once(
-            store, [{"slug": "x", "description": "first-desc", "note": "body-v1"}]
-        )
-        await _write_once(
-            store, [{"slug": "x", "description": "second-desc", "note": "body-v2"}]
-        )
+        await _write_once(store, [_make_note("x-y-2026-04-19", "x", "y", note="body-v1")])
+        await _write_once(store, [_make_note("x-y-2026-04-19", "x", "y", note="body-v2")])
 
+        # Both files exist, neither was overwritten.
+        first = await store.aget(STORE_NAMESPACE, "/topics/x-y-2026-04-19.md")
+        second = await store.aget(STORE_NAMESPACE, "/topics/x-y-2026-04-19-2.md")
+        assert first is not None, "First-written file must not have been deleted"
+        assert second is not None, "Collision must have allocated a disambiguator slug"
+        assert "body-v1" in file_data_to_string(first.value)
+        assert "body-v2" in file_data_to_string(second.value)
+
+        # Index has two rows — no overwrite on the index either.
         item = await store.aget(STORE_NAMESPACE, TOPIC_INDEX_KEY)
-        content = file_data_to_string(item.value)
-        rows = _count_data_rows(content)
-        assert len(rows) == 1
-        slug, description, _ = rows[0]
-        assert slug == "x"
-        assert description == "second-desc"
-        assert "first-desc" not in content
-
-        # The topic file itself is overwritten, not forked with a timestamp suffix.
-        topic_item = await store.aget(STORE_NAMESPACE, "/topics/x.md")
-        assert topic_item is not None
-        body = file_data_to_string(topic_item.value)
-        assert "body-v2" in body
-        assert "body-v1" not in body
+        rows = _data_rows(file_data_to_string(item.value))
+        slugs = sorted(r[0] for r in rows)
+        assert slugs == ["x-y-2026-04-19", "x-y-2026-04-19-2"]
 
     asyncio.run(run())
 
@@ -129,7 +154,7 @@ def test_index_survives_store_reopen(tmp_path):
         store = await _open_store(db_path)
         await _write_once(
             store,
-            [{"slug": "persistent", "description": "round-trip check", "note": "body"}],
+            [_make_note("t-s-2026-04-19", "t", "s", description="round-trip check")],
         )
 
     async def read_phase():
@@ -138,46 +163,68 @@ def test_index_survives_store_reopen(tmp_path):
 
     asyncio.run(write_phase())
     item = asyncio.run(read_phase())
-    assert item is not None, "Index did not persist across store reopen"
-    content = file_data_to_string(item.value)
-    rows = _count_data_rows(content)
+    assert item is not None
+    rows = _data_rows(file_data_to_string(item.value))
     assert len(rows) == 1
-    assert rows[0][0] == "persistent"
-    assert rows[0][1] == "round-trip check"
+    slug, topic, section, description, _ = rows[0]
+    assert slug == "t-s-2026-04-19"
+    assert topic == "t"
+    assert section == "s"
+    assert description == "round-trip check"
 
 
-def test_topic_frontmatter_is_valid_yaml(tmp_path):
+def test_topic_frontmatter_contains_all_fields(tmp_path):
     async def run():
         store = await _open_store(tmp_path / "db.sqlite")
         await _write_once(
             store,
             [
-                {
-                    "slug": "pydantic",
-                    "description": "Pydantic v2: model fields, validators, settings",
-                    "note": "Pydantic uses type hints to derive validation...",
-                    "sources": [
-                        "https://docs.pydantic.dev/",
-                        "https://example.com/pydantic-guide",
-                    ],
-                }
+                _make_note(
+                    slug="py-models-2026-04-19",
+                    topic="python",
+                    section="pydantic-models",
+                    description="Pydantic v2 model fields and validators",
+                    note="Pydantic uses type hints to derive validation...",
+                    sources=["https://docs.pydantic.dev/", "https://example.com/guide"],
+                    references=["python-typing-2026-04-01"],
+                )
             ],
         )
-        item = await store.aget(STORE_NAMESPACE, "/topics/pydantic.md")
+        item = await store.aget(STORE_NAMESPACE, "/topics/py-models-2026-04-19.md")
         assert item is not None
         content = file_data_to_string(item.value)
 
         match = re.match(r"^---\n(.+?)\n---\n", content, flags=re.DOTALL)
-        assert match is not None, f"No frontmatter block found. File starts: {content[:200]!r}"
+        assert match is not None, f"No frontmatter block. First 200 chars: {content[:200]!r}"
         parsed = yaml.safe_load(match.group(1))
-        assert set(parsed.keys()) >= {"slug", "description", "last_updated", "sources"}
-        assert parsed["slug"] == "pydantic"
-        assert parsed["description"] == "Pydantic v2: model fields, validators, settings"
-        # YAML parses unquoted YYYY-MM-DD as a `datetime.date`. str() normalizes both forms.
-        assert str(parsed["last_updated"]) == datetime.now(UTC).strftime("%Y-%m-%d")
-        assert parsed["sources"] == [
-            "https://docs.pydantic.dev/",
-            "https://example.com/pydantic-guide",
-        ]
+
+        required = {"slug", "topic", "section", "description", "created", "sources", "references"}
+        assert set(parsed.keys()) >= required, f"Missing keys: {required - set(parsed.keys())}"
+        assert parsed["slug"] == "py-models-2026-04-19"
+        assert parsed["topic"] == "python"
+        assert parsed["section"] == "pydantic-models"
+        assert parsed["description"] == "Pydantic v2 model fields and validators"
+        assert str(parsed["created"]) == datetime.now(UTC).strftime("%Y-%m-%d")
+        assert parsed["sources"] == ["https://docs.pydantic.dev/", "https://example.com/guide"]
+        assert parsed["references"] == ["python-typing-2026-04-01"]
+
+    asyncio.run(run())
+
+
+def test_references_round_trip_empty_list(tmp_path):
+    """A note with no prior references should still round-trip cleanly as `references: []`."""
+
+    async def run():
+        store = await _open_store(tmp_path / "db.sqlite")
+        await _write_once(
+            store,
+            [_make_note("fresh-topic-2026-04-19", "fresh", "topic", references=[])],
+        )
+        item = await store.aget(STORE_NAMESPACE, "/topics/fresh-topic-2026-04-19.md")
+        content = file_data_to_string(item.value)
+        match = re.match(r"^---\n(.+?)\n---\n", content, flags=re.DOTALL)
+        parsed = yaml.safe_load(match.group(1))
+        assert parsed["references"] == []
+        assert parsed["sources"] == []
 
     asyncio.run(run())

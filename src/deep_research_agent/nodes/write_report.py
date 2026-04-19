@@ -14,8 +14,8 @@ TOPIC_INDEX_KEY = "/topics/_index.md"
 
 _INDEX_HEADER = (
     "# Topic index\n\n"
-    "| slug | description | last_updated |\n"
-    "|------|-------------|--------------|"
+    "| slug | topic | section | description | created |\n"
+    "|------|-------|---------|-------------|---------|"
 )
 
 
@@ -35,60 +35,70 @@ def _strip_topic_notes_block(response: str) -> str:
 
 
 def _yaml_quote(value: str) -> str:
-    # Always double-quote — description/sources may contain colons, hashes, URLs.
     flat = value.replace("\n", " ").replace("\r", "").strip()
     escaped = flat.replace("\\", "\\\\").replace('"', '\\"')
     return f'"{escaped}"'
 
 
 def _sanitize_cell(value: str) -> str:
-    # Pipe table cells can't contain `|` or newlines without breaking the split parser.
     return value.replace("|", "/").replace("\n", " ").replace("\r", "").strip()
 
 
 def _serialize_frontmatter(
+    *,
     slug: str,
+    topic: str,
+    section: str,
     description: str,
-    last_updated: str,
+    created: str,
     sources: list[str],
+    references: list[str],
 ) -> str:
     lines = [
         "---",
         f"slug: {slug}",
+        f"topic: {_yaml_quote(topic)}",
+        f"section: {_yaml_quote(section)}",
         f"description: {_yaml_quote(description)}",
-        f"last_updated: {last_updated}",
+        f"created: {created}",
     ]
     if sources:
         lines.append("sources:")
         lines.extend(f"  - {_yaml_quote(url)}" for url in sources)
     else:
         lines.append("sources: []")
+    if references:
+        lines.append("references:")
+        lines.extend(f"  - {ref}" for ref in references)
+    else:
+        lines.append("references: []")
     lines.append("---")
     return "\n".join(lines)
 
 
-def _parse_index_rows(content: str) -> list[tuple[str, str, str]]:
-    """Parse pipe-table rows from the index. Raises ValueError on malformed input."""
-    rows: list[tuple[str, str, str]] = []
+def _parse_index_rows(content: str) -> list[tuple[str, str, str, str, str]]:
+    """Parse pipe-table rows. Raises ValueError on malformed input."""
+    rows: list[tuple[str, str, str, str, str]] = []
     for raw_line in content.splitlines():
         line = raw_line.strip()
         if not line.startswith("|"):
             continue
         cells = [c.strip() for c in line.strip("|").split("|")]
-        if len(cells) != 3:
-            raise ValueError(f"Expected 3 columns, got {len(cells)}: {raw_line!r}")
-        if cells == ["slug", "description", "last_updated"]:
+        if len(cells) != 5:
+            raise ValueError(f"Expected 5 columns, got {len(cells)}: {raw_line!r}")
+        if cells == ["slug", "topic", "section", "description", "created"]:
             continue
         if all(set(cell) <= set("-: ") for cell in cells):
             continue
-        rows.append((cells[0], cells[1], cells[2]))
+        rows.append((cells[0], cells[1], cells[2], cells[3], cells[4]))
     return rows
 
 
-def _serialize_index(rows: list[tuple[str, str, str]]) -> str:
-    rows_sorted = sorted(rows, key=lambda r: r[2], reverse=True)
+def _serialize_index(rows: list[tuple[str, str, str, str, str]]) -> str:
+    rows_sorted = sorted(rows, key=lambda r: r[4], reverse=True)
     body_lines = [
-        f"| {slug} | {desc} | {last_updated} |" for slug, desc, last_updated in rows_sorted
+        f"| {slug} | {topic} | {section} | {description} | {created} |"
+        for slug, topic, section, description, created in rows_sorted
     ]
     if not body_lines:
         return f"{_INDEX_HEADER}\n"
@@ -97,13 +107,16 @@ def _serialize_index(rows: list[tuple[str, str, str]]) -> str:
 
 async def _update_topic_index(
     store,
+    *,
     slug: str,
+    topic: str,
+    section: str,
     description: str,
-    last_updated: str,
+    created: str,
 ) -> None:
     existing = await store.aget(STORE_NAMESPACE, TOPIC_INDEX_KEY)
     if existing is None:
-        rows: list[tuple[str, str, str]] = []
+        rows: list[tuple[str, str, str, str, str]] = []
     else:
         try:
             rows = _parse_index_rows(file_data_to_string(existing.value))
@@ -115,13 +128,42 @@ async def _update_topic_index(
             )
             rows = []
 
-    safe_description = _sanitize_cell(description)
+    # No-overwrite policy: slugs are supposed to be globally unique (include date).
+    # If a row already exists for this slug, the caller already disambiguated the
+    # file key — trust the caller. We still drop any pre-existing row for this
+    # exact slug to avoid duplicates from past malformed writes.
     rows = [row for row in rows if row[0] != slug]
-    rows.append((slug, safe_description, last_updated))
+    rows.append(
+        (
+            slug,
+            _sanitize_cell(topic),
+            _sanitize_cell(section),
+            _sanitize_cell(description),
+            created,
+        )
+    )
 
     await store.aput(
         STORE_NAMESPACE, TOPIC_INDEX_KEY, create_file_data(_serialize_index(rows))
     )
+
+
+async def _allocate_unique_slug(store, base_slug: str) -> str:
+    """Return a slug that doesn't collide with any existing topic file.
+
+    Slugs from the planner should already be unique (they include today's date),
+    but this is the safety net for the case where the planner emits the same slug
+    twice in one session or the user runs two sessions on the same day that both
+    decompose into the same (topic, section).
+    """
+    if await store.aget(STORE_NAMESPACE, f"/topics/{base_slug}.md") is None:
+        return base_slug
+    n = 2
+    while True:
+        candidate = f"{base_slug}-{n}"
+        if await store.aget(STORE_NAMESPACE, f"/topics/{candidate}.md") is None:
+            return candidate
+        n += 1
 
 
 async def write_report_node(state: ResearchState, store) -> dict:
@@ -138,33 +180,55 @@ async def write_report_node(state: ResearchState, store) -> dict:
         )
         report_body = warning + report_body
 
-    # Keys are stored WITHOUT the /knowledge/ prefix because CompositeBackend
-    # strips the route prefix before delegating to StoreBackend.
     report_key = f"/reports/report-{iso_full}.md"
     await store.aput(STORE_NAMESPACE, report_key, create_file_data(report_body))
 
     topic_notes = _extract_topic_notes(response)
     for note in topic_notes:
         slug = note.get("slug", "").strip()
+        topic = note.get("topic", "").strip()
+        section = note.get("section", "").strip()
         description = note.get("description", "").strip()
         text = note.get("note", "").strip()
+
         raw_sources = note.get("sources", []) or []
         if isinstance(raw_sources, list):
             sources = [s for s in raw_sources if isinstance(s, str)]
         else:
             sources = []
 
-        # Skip partial entries — a missing description would make an unusable index row.
-        if not slug or not text or not description:
+        raw_refs = note.get("references", []) or []
+        if isinstance(raw_refs, list):
+            references = [r for r in raw_refs if isinstance(r, str)]
+        else:
+            references = []
+
+        # Skip partial entries — any missing core field makes the index row unusable.
+        if not slug or not text or not description or not topic or not section:
             continue
 
-        frontmatter = _serialize_frontmatter(slug, description, today, sources)
+        final_slug = await _allocate_unique_slug(store, slug)
+
+        frontmatter = _serialize_frontmatter(
+            slug=final_slug,
+            topic=topic,
+            section=section,
+            description=description,
+            created=today,
+            sources=sources,
+            references=references,
+        )
         body = f"{frontmatter}\n\n{text}\n"
 
-        # v1.1 collision policy: overwrite-and-update. The index tracks logical topics;
-        # forked per-write files would break that model.
-        topic_key = f"/topics/{slug}.md"
+        topic_key = f"/topics/{final_slug}.md"
         await store.aput(STORE_NAMESPACE, topic_key, create_file_data(body))
-        await _update_topic_index(store, slug, description, today)
+        await _update_topic_index(
+            store,
+            slug=final_slug,
+            topic=topic,
+            section=section,
+            description=description,
+            created=today,
+        )
 
     return {"report_path": f"/knowledge{report_key}"}
