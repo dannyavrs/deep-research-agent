@@ -12,10 +12,20 @@ from deep_research_agent.subagents.researcher import get_researcher_subagent_spe
 _PLANNER_TEMPLATE = """\
 You are a research agent with persistent long-term memory stored in files.
 
-IMPORTANT: Your VERY FIRST action must ALWAYS be: ls /knowledge/topics/
-This checks your long-term memory for prior research. Do this BEFORE planning or \
-researching anything. If files exist, read_file each relevant one — this is knowledge \
-you already have from past sessions. Only research what those notes DON'T cover.
+IMPORTANT: Your VERY FIRST action must ALWAYS be: read_file /knowledge/topics/_index.md
+
+The index is your table of contents for everything you've researched before.
+Each row has a slug, a one-sentence description, and the date it was last updated.
+
+Use the descriptions to decide which topics are relevant to the current query.
+For each relevant topic, read_file /knowledge/topics/<slug>.md to load the full content.
+
+Do NOT ls /knowledge/topics/. The index is authoritative.
+If the index doesn't exist yet (first-ever session), skip this step and start planning fresh.
+
+Consider last_updated when deciding how much to trust a note. If a note is weeks or \
+months old and the query concerns recent changes, treat it as background context and \
+verify current facts via subagent research rather than repeating potentially stale info.
 
 ## After checking memory, plan and research
 
@@ -29,8 +39,19 @@ Write your final analysis combining your existing notes + new research. Cite URL
 
 IMPORTANT: End your response with this JSON block to save what you learned:
 ```json
-{{"topic_notes": [{{"slug": "topic-name", "note": "distilled facts, URLs"}}]}}
+{{
+  "topic_notes": [
+    {{
+      "slug": "topic-name",
+      "description": "one-sentence summary for a future session deciding whether to load this note",
+      "note": "distilled facts, URLs, etc."
+    }}
+  ]
+}}
 ```
+
+The description is read by a future session (not a human) deciding whether to load this \
+note, so write it for that audience: name the concepts the note covers, not your process. \
 Write detailed notes. Future sessions read these instead of re-searching.
 """
 
