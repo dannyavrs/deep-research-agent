@@ -12,3 +12,5 @@ Out-of-scope per `docs/requirements.md`. Do not add without an explicit scope ch
 - **No refactoring the four-node outer graph** without updating `docs/design.md` first.
 - **No bypassing clarify gate, iteration cap, or wall-clock timeout.** Tuning constants is fine.
 - **No passing full subagent content back to main agent context.** Filesystem-first invariant.
+- **Topic memory retrieval goes through `/knowledge/topics/_index.md` (v1.1).** Do not restore `ls /knowledge/topics/` as the primary retrieval path. The index is a single `read_file` away; `ls` scales poorly as the vault grows.
+- **No grep tool, no FTS5, no semantic/episodic split in v1.1.** All three are legitimate v1.2+ work. Defer with an explicit scope change; do not sneak them into the v1.1 index change.

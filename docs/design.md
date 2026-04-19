@@ -93,6 +93,23 @@ The deep agent core is configured with:
 - `/knowledge/` — persistent, backed by `StoreBackend`. Long-term memory accumulating across runs.
   - `/knowledge/reports/report-{iso_timestamp}.md` — every completed report (never overwritten)
   - `/knowledge/topics/{slug}.md` — **v1 requirement**: distilled per-topic notes the planner writes when it decides something is worth keeping across sessions. This is the mechanism that makes session #2 strictly more informed than session #1 — reports-only persistence gives you "read last time's whole report," topic notes give you "read a reusable fact." Both are v1 for the long-term-memory story to be honest.
+  - `/knowledge/topics/_index.md` — **v1.1 requirement**: authoritative table of contents for every topic note. Single markdown file with a pipe-table of `| slug | description | last_updated |` rows, sorted by `last_updated` descending. The planner's first action reads this file (not `ls`), uses the descriptions to decide which topics are relevant to the current query, and only `read_file`s the specific `{slug}.md` files it needs. Keeps retrieval cheap regardless of vault size. The table is a *view*; the topic files themselves remain the source of truth for content — a corrupted index can be regenerated from the files.
+
+**Topic note frontmatter (v1.1).** Every `/knowledge/topics/{slug}.md` file is written with YAML frontmatter of the form:
+
+```yaml
+---
+slug: langgraph
+description: StateGraph, nodes, checkpointers — core LangGraph primitives
+last_updated: 2026-04-19
+sources:
+  - https://langchain-ai.github.io/langgraph/
+---
+```
+
+`slug` and `description` mirror the row in `_index.md` (the index is derived from the file, not vice versa). `last_updated` is the ISO date (`YYYY-MM-DD`) the file was last written. `sources` is a list of URLs gathered during research; empty list is allowed.
+
+**Collision policy.** When the planner re-synthesizes a topic that already has a file, `write_report` **overwrites** the existing `{slug}.md` with the new content and a refreshed `last_updated`, then updates the single index row for that slug in place (no duplicate rows for the same logical topic). This matches the "semantic notes are rewritten as understanding evolves" framing. The older `-{iso}`-suffixed failsafe from Phase 2 is retired in v1.1; the index is the source of topic-logical-identity, and files for the same slug must not fork.
 
 ### Data flow
 
@@ -105,7 +122,7 @@ The deep agent core is configured with:
    - A middleware hook increments `subagent_call_count`; if it hits `MAX_SUBAGENT_CALLS`, the hook forces the planner toward synthesis on its next turn
    - A separate middleware hook checks `datetime.utcnow() - started_at > WALL_CLOCK_LIMIT`; if so, same forcing behavior
 5. When the planner decides it's done (or is forced to stop), the deep agent node returns the final assistant message.
-6. `write_report` node reads `/scratch/subagent-*-raw.md` files as the planner requests and writes a timestamped `report-{iso}.md` to `/knowledge/reports/` via the `StoreBackend` (so it persists across restarts). Sets `report_path` on state. In the same node, for any topic the planner flagged as worth keeping across sessions, it also writes a distilled `/knowledge/topics/{slug}.md` note — this is the mechanism by which session #2 can tool-call-fetch reusable facts from session #1, not just whole previous reports.
+6. `write_report` node reads `/scratch/subagent-*-raw.md` files as the planner requests and writes a timestamped `report-{iso}.md` to `/knowledge/reports/` via the `StoreBackend` (so it persists across restarts). Sets `report_path` on state. In the same node, for any topic the planner flagged as worth keeping across sessions, it also writes a distilled `/knowledge/topics/{slug}.md` note — this is the mechanism by which session #2 can tool-call-fetch reusable facts from session #1, not just whole previous reports. **v1.1:** each topic write is wrapped with YAML frontmatter (`slug`, `description`, `last_updated`, `sources`) and atomically followed by an upsert of the corresponding row in `/knowledge/topics/_index.md` — the index is maintained in the same node so topic files and their index row can never drift. Collisions overwrite in place (see §Data model → Collision policy); no timestamp-suffixed variants are created.
 
 ### Persistence strategy
 
@@ -208,3 +225,4 @@ Captured here for visibility so a future reader can see where design went beyond
 4. **Tavily failure handling is retry-once-then-fail-soft-to-planner**, not hard-fail. Requirements said the agent's response to thin/contradictory evidence is transparency — extending that to "tool failed" seemed the obviously consistent answer.
 5. **Explicit `SqliteStore` at compile time, not `langgraph-cli[inmem]` defaults.** Requirements said "persists across restarts, for weeks." The `langchain-skills:langgraph-persistence` plugin skill confirmed the default `InMemoryStore` shipped with `langgraph-cli[inmem]` is ephemeral, so design mandates passing `SqliteStore("./langgraph.db")` to `compile(store=...)` inside `build_graph()` from the start — not as a fallback after a failed verification. `langgraph.db` is gitignored.
 6. **`/knowledge/topics/{slug}.md` is v1-required, not v1.1-optional.** The "long-term memory" differentiator is only honest if future sessions can fetch reusable *facts*, not just whole previous reports. Topic notes are the mechanism. The `write_report` node writes both in the same pass.
+7. **Topic index file (`/knowledge/topics/_index.md`) as the retrieval mechanism instead of `ls` (v1.1).** The planner's first action is a single `read_file` on the index, not an `ls` of the topics directory. This keeps the first-action token cost constant regardless of vault size — at 5 topics `ls` is fine, at 50 it either drives the planner to read too many files (context bloat) or to guess from filenames (silent moat failure). The index carries a one-sentence description per topic plus `last_updated`, so the planner can pick relevant topics with high precision and treat stale notes with appropriate skepticism. The change is deliberately small: it is not FTS5, not a grep tool, not an episodic/semantic split — all of those remain available as v1.2+ work and the index is forward-compatible with any of them. See `docs/scope-guardrails.md` for the explicit exclusions.

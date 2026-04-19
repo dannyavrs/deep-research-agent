@@ -100,7 +100,47 @@ When a task has no skill listed, no invocation is needed — it's generic Python
 
 ---
 
+## Phase 2.5 — Topic index (v1.1, pre-ship)
+
+**Goal:** Replace the planner's first action (`ls /knowledge/topics/`) with a single `read_file` of an authoritative index. Retrieval cost becomes constant in vault size, and each topic note carries `last_updated` + `sources` frontmatter so staleness is visible at read time. No new scope beyond this — grep, FTS5, and episodic/semantic splits are all deferred. See `v1.1-topic-index-spec.md` for the full spec and `docs/scope-guardrails.md` for the explicit exclusions.
+
+- [ ] **Task 2.5.1 — Define topic note frontmatter format**
+  YAML frontmatter with keys `slug`, `description`, `last_updated`, `sources` (list of URLs, empty list allowed). Documented in `docs/design.md` §Data model → "Topic note frontmatter (v1.1)".
+  **Acceptance:** spec language in `docs/design.md` matches the format used by the implementation.
+  **Complexity:** small
+
+- [ ] **Task 2.5.2 — Implement `_update_topic_index` helper in `write_report.py`**
+  Read existing `/topics/_index.md` via `store.aget(STORE_NAMESPACE, ...)` (keys are stripped of the `/knowledge/` prefix — same pattern as reports). Parse the pipe-table rows with simple `split("|")` — no markdown parser. Upsert by `slug`. Sort rows by `last_updated` descending. Re-serialize and write back via `store.aput(..., create_file_data(content))`. Handle the "file does not exist" case by starting with an empty table skeleton. On malformed input, log a warning and overwrite with a fresh empty table (rebuild-from-files is deferred to v1.2).
+  **Acceptance:** unit tests cover: missing file → new table with one row; existing file → upsert preserves other rows; same-slug upsert replaces in place; rows are sorted desc.
+  **Complexity:** small-medium
+
+- [ ] **Task 2.5.3 — Update `write_report_node` to use frontmatter and maintain the index**
+  For each topic in the `topic_notes` JSON block: build frontmatter from `slug` + `description` + `sources` + today's ISO date, prepend to note body, call `create_file_data(...)`, write to `/topics/{slug}.md`. **Overwrite on collision** (retire the `-{iso}` suffix branch) — the index tracks logical topics, so forked files would break the model. After each topic write, call `_update_topic_index` with the same slug/description/date.
+  **Acceptance:** writing a topic produces a file with valid frontmatter; the index gets one row per logical slug; a repeat write on the same slug overwrites the file and updates (not duplicates) the row.
+  **Complexity:** small
+
+- [ ] **Task 2.5.4 — Update planner prompt to read the index instead of `ls`**
+  In `src/deep_research_agent/nodes/deep_agent_node.py`, replace the `ls /knowledge/topics/` first-action block with an instruction to `read_file /knowledge/topics/_index.md`. Include guidance: descriptions tell the planner which topics are relevant; only `read_file` the specific `{slug}.md`s it needs; if the index does not exist (first-ever session), skip and start planning fresh; factor `last_updated` into how much to trust a note.
+  **Acceptance:** the planner's first tool call in a LangSmith trace is `read_file /knowledge/topics/_index.md`, not `ls`.
+  **Complexity:** small
+
+- [ ] **Task 2.5.5 — Update topic-notes JSON block to include `description`**
+  The block the planner emits at synthesis time becomes `{"topic_notes": [{"slug": ..., "description": ..., "note": ...}]}`. Add a short instruction near the block telling the planner that the description should be written for *a future session deciding whether this note is relevant*, not for a human reader.
+  **Acceptance:** synthesis output contains a description field on every topic; missing-description entries are skipped by the writer (don't produce partial index rows).
+  **Complexity:** small
+
+- [ ] **Task 2.5.6 — Write `tests/test_topic_index.py`**
+  Five tests per spec §5: (a) single write → one-row index with correct slug/description/today's date; (b) two different topics → two rows; (c) same-slug update → still one row, description and `last_updated` refreshed; (d) persistence across `build_graph()` teardown and reopen (covers the `AsyncSqliteStore` round-trip); (e) frontmatter parses as valid YAML and contains `slug`/`description`/`last_updated`/`sources`. Use `pytest` with `asyncio` following the existing `tests/test_composite_backend_router.py` and `tests/test_graph_compiles.py` patterns.
+  **Acceptance:** all five tests pass; existing tests still pass.
+  **Complexity:** medium
+
+- [ ] **Verify Phase 2.5:** end-to-end run with a cold `langgraph.db` on the demo pair *("companies deploying AI agents 2026"* then *"deep dive Browserbase bb agent"*). Session 1's first step is `read_file /knowledge/topics/_index.md` returning nothing; session 2's first step reads the populated index, then targets only relevant topic files, and reduces subagent work. Topic files on disk have valid frontmatter; the index has exactly one row per logical topic, sorted desc.
+
+---
+
 ## Phase 3 — Guardrails, clarify gate, and edge cases
+
+> **v1 ship scope:** only Task 3.1 (input guardrails) and Task 3.7 (`stopped_reason` propagation) are in scope for the v1 public ship. Tasks 3.2–3.6 are deferred to v1.2. This narrows the release surface to what's actually needed for the demo while keeping the broader Phase 3 intent visible for later work.
 
 **Goal:** A v1-shippable agent with the full safety net in place: input sanity checks, human-in-the-loop clarification for vague queries, configurable iteration cap, wall-clock timeout, Tavily fail-soft, and `stopped_reason` propagation into reports.
 

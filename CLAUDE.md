@@ -16,6 +16,7 @@ Open-source deep research agent: LangGraph + Deep Agents, `langgraph dev` + Lang
 - **Four-node outer graph:** `input_guardrails -> clarify_gate -> deep_agent -> write_report`. Don't add a fifth without updating `docs/design.md`.
 - **Filesystem-first:** subagents write full content to files, return only a one-line summary. Non-negotiable.
 - **`/scratch/*` -> ephemeral (StateBackend), `/knowledge/*` -> persistent (StoreBackend/SqliteStore).** No third category.
+- **Topic memory is retrieved via `/knowledge/topics/_index.md`, never via `ls`.** The index is the authoritative table of contents; topic files are the content. Planner's first action is `read_file` on the index, then `read_file` on the specific slug(s) it needs.
 - **Guardrails are structural, not promptual.** Clarify gate, iteration cap, wall-clock timeout enforced in code.
 
 ## Code style
