@@ -166,6 +166,42 @@ def build_deep_agent(store=None):
     ), _get_count
 
 
+def _collect_final_assistant_text(messages: list) -> str:
+    """Concatenate assistant text emitted after the last tool invocation.
+
+    The planner's final synthesis can span one or more assistant messages —
+    Gemini emits prose + JSON in a single message, but Claude Sonnet often
+    splits them across two or more AI messages. Taking messages[-1] alone
+    loses the earlier prose. We instead collect everything the planner said
+    AFTER its last tool call: that's the final answer, however many messages
+    it took to produce.
+    """
+    # Walk backwards to find the last tool message; everything after is final.
+    last_tool_idx = -1
+    for i in range(len(messages) - 1, -1, -1):
+        msg_type = getattr(messages[i], "type", None)
+        if msg_type == "tool":
+            last_tool_idx = i
+            break
+
+    pieces: list[str] = []
+    for msg in messages[last_tool_idx + 1 :]:
+        if getattr(msg, "type", None) != "ai":
+            continue
+        content = getattr(msg, "content", "")
+        if isinstance(content, str):
+            if content.strip():
+                pieces.append(content)
+        elif isinstance(content, list):
+            # Anthropic returns list-of-blocks content; join text blocks only.
+            for block in content:
+                if isinstance(block, dict) and block.get("type") == "text":
+                    text = block.get("text", "")
+                    if text.strip():
+                        pieces.append(text)
+    return "\n\n".join(pieces)
+
+
 async def deep_agent_node(state: ResearchState, config, store) -> dict:
     query = state.get("refined_query") or state.get("query", "")
     agent, get_call_count = build_deep_agent(store=store)
@@ -175,11 +211,12 @@ async def deep_agent_node(state: ResearchState, config, store) -> dict:
         config={**config, "recursion_limit": 80},
     )
 
-    last_message = result["messages"][-1]
+    messages = result["messages"]
+    agent_response = _collect_final_assistant_text(messages)
     stopped_reason = "iteration_cap" if get_call_count() >= MAX_SUBAGENT_CALLS else "completed"
 
     return {
-        "messages": [last_message],
-        "agent_response": last_message.content,
+        "messages": [messages[-1]],
+        "agent_response": agent_response,
         "stopped_reason": stopped_reason,
     }
