@@ -138,6 +138,29 @@ When a task has no skill listed, no invocation is needed — it's generic Python
 
 ---
 
+## Phase 2.6 — Researcher brief contract (v1.2)
+
+**Goal:** Replace the researcher subagent's one-line return with a structured brief (`## Findings` / `## Entities mentioned` / `## Summary`) so source URLs and specific entity names actually reach the planner. Targets the v1.1 e2e finding that topic notes shipped with `sources: []` despite Tavily returning real URLs. Single scoped change. See `v1.2-researcher-spec.md` for the full spec and `docs/scope-guardrails.md` for the explicit out-of-scope items.
+
+- [ ] **Task 2.6.1 — Replace `RESEARCHER_SYSTEM_PROMPT` with structured brief version**
+  In `src/deep_research_agent/subagents/researcher.py`, swap the existing one-liner prompt for the structured-brief prompt from `v1.2-researcher-spec.md` §1. Keep `get_researcher_subagent_spec()` unchanged. Hard ceiling 1200 tokens, target 400–800. Every finding/entity must carry a `Source: <URL>`. No changes anywhere else.
+  **Acceptance:** the file's prompt contains the markers `## Findings`, `## Entities mentioned`, `## Summary`, and `Source: <URL>`. The old `one-line summary (under 100 characters)` string is gone.
+  **Complexity:** small
+
+- [ ] **Task 2.6.2 — Write `tests/test_researcher_brief_format.py`**
+  Plain pytest, same style as `tests/test_composite_backend_router.py`. Four assertions: brief format marker present (`## Findings`), URL requirement marker present (`Source: <URL>`), old one-liner contract gone, and `get_researcher_subagent_spec()` returns the new prompt as `system_prompt`. This is a regression guard against future prompt edits silently reverting the contract.
+  **Acceptance:** the test passes. Existing tests still pass.
+  **Complexity:** small
+
+- [ ] **Task 2.6.3 — Re-run e2e on demo query pair, verify sources populated**
+  Wipe `langgraph.db`, run `scripts/e2e_test_run.py` twice — once with the v1.1 sandboxing/credentials/orchestration query, once with the v1.1 deep-dive follow-up. Inspect the topic notes on disk and confirm `sources` arrays contain real URLs (not `/scratch/...` paths or keyword strings) and body text mentions specific company / product / framework names. Token count per session within 20% of the v1.1 baseline. If any check fails, follow `v1.2-researcher-spec.md` §4 diagnosis ladder before changing the subagent prompt again.
+  **Acceptance:** at least one URL per topic note's `sources`; at least one specific entity per body; token counts within 20% of v1.1.
+  **Complexity:** small
+
+- [ ] **Verify Phase 2.6:** topic notes from a fresh run have populated `sources` fields with real URLs; topic notes mention specific entities (proper nouns: companies, products, frameworks) in body text. Session 2's notes deepen session 1's topics specifically rather than projecting speculatively about the future. The CHANGELOG entry describes what actually shipped (concrete numbers from the real run, not the spec's expected ranges).
+
+---
+
 ## Phase 3 — Guardrails, clarify gate, and edge cases
 
 > **v1 ship scope:** only Task 3.1 (input guardrails) and Task 3.7 (`stopped_reason` propagation) are in scope for the v1 public ship. Tasks 3.2–3.6 are deferred to v1.2. This narrows the release surface to what's actually needed for the demo while keeping the broader Phase 3 intent visible for later work.
