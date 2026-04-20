@@ -4,6 +4,74 @@ Cross-session notes so the next Claude Code session can pick up where the last o
 
 ---
 
+## 2026-04-20 (session 7) — v1.3: researcher restricted to do-only (token cost cut 87%)
+
+Session 6 verified the brief contract worked but left the question of whether remaining
+token bloat was a model wall (Gemini 2.5 Flash can't do judgment tasks) or a harness
+issue. Instrumented token counting (new `scripts/measure_tokens.py`) revealed the
+answer: **the subagent tier was burning 211K tokens per cold session across 40 chat
+calls for only 4 actual `task` dispatches** — the researcher was looping internally
+on tools it shouldn't have had.
+
+### Root cause
+
+Reading `deepagents/graph.py` lines 488–500: `create_deep_agent` auto-injects a
+4-middleware stack (`TodoListMiddleware`, `FilesystemMiddleware`,
+`SummarizationMiddleware`, `PatchToolCallsMiddleware`) into every inline `SubAgent`
+spec, regardless of what the caller passes. The researcher was inheriting 9+ tools
+(`write_todos`, `read_file`, `write_file`, `edit_file`, `ls`, `glob`, `grep`, `task`,
+plus `tavily_search`), and Gemini Flash took them seriously — re-planning, re-reading,
+spawning sub-tasks. The researcher prompt said "your only tool is tavily_search" but
+the model ignored that when middleware had given it others.
+
+### Shipped
+
+- **Researcher is now a pre-compiled `CompiledSubAgent`** (`src/deep_research_agent/subagents/researcher.py`). Built via `langchain.agents.create_agent(...)` with
+  `middleware=[]` and `tools=[get_tavily_search()]`. This bypasses `create_deep_agent`'s
+  default middleware injection entirely. The researcher literally has one tool.
+- **`/scratch/subagent-raw.md` retired.** It was write-only dead storage (the planner
+  was explicitly told not to read scratch files). Dropping the write removes
+  `write_file` from the researcher's needed tools and simplifies the "do-only"
+  contract. See `CLAUDE.md` invariant and `docs/scope-guardrails.md`.
+- **Researcher prompt tightened** to reflect one-shot execution — "You have ONE tool:
+  `tavily_search`. There are no other tools. Do not call anything else. Do not ask for
+  more tools."
+- **Test regression-guards updated** (`tests/test_researcher_brief_format.py`): assert
+  the spec is a `CompiledSubAgent` (has `runnable`, no `system_prompt` / `tools` keys),
+  and assert the prompt explicitly declares `tavily_search` as its only tool.
+- **Planner prompt step 3** updated to describe the researcher as a one-shot do-agent,
+  removed "writes to /scratch/" language.
+
+### E2E numbers — same demo query pair on Gemini 2.5 Flash
+
+| | Before (v1.2 researcher) | After (v1.3 restricted) | Delta |
+|---|---:|---:|---|
+| Subagent chat calls (cold run) | 40 | 6 | −85% |
+| Subagent tokens (cold run) | 211K | 5–10K | **−95% to −97%** |
+| Planner tokens (cold run) | 129K | 40–65K | **−50% to −69%** |
+| Total tokens (cold run) | 340K | 45–75K | **−78% to −87%** |
+| Per-researcher dispatch cost | ~50K | ~2.5K | **~20×** tighter |
+
+The subagent-per-call cost is now near-deterministic (~2.5K in, ~300 out) because the
+researcher is literally a one-shot: prompt + Tavily result + return. Warm-start
+numbers have higher variance — the planner still loops occasionally on Flash — but
+the subagent-tier gain is robust.
+
+### What this does NOT fix
+
+Planner-side token variance (45K → 266K on the same query depending on whether Flash
+loops) is the remaining ceiling and is a model-judgment issue, not harness. Claude
+Sonnet / Opus would probably flatten this; swap the planner model via
+`MAIN_AGENT_MODEL=anthropic/claude-sonnet-4-6` in `.env` to test without code changes.
+
+### Next pickup
+
+The harness is structurally where the user wanted it: planner thinks, researcher
+does. Remaining issues (planner looping, cross-reference inference on comparison
+queries, description-blur at vault scale) live in `docs/post-v1-ideas.md`.
+
+---
+
 ## 2026-04-20 (session 6) — v1.2: structured brief contract + parser bug fix
 
 Session 5 shipped the no-overwrite reframe but reading the v1.1 e2e notes surfaced a content-quality issue that wasn't a mechanism problem: topic notes universally had `sources: []` and used generic framing ("companies use sandboxing") despite Tavily returning real URLs and specific facts. Diagnosis: the researcher subagent was contractually required to compress everything into a one-line summary under 100 chars — physically too small to carry URLs or proper nouns. The full content existed in `/scratch/subagent-raw.md` but the planner was instructed not to read scratch files. Net result: real material was retrieved, then stripped before handoff.

@@ -57,10 +57,10 @@ a prior note, `write_todos` may be empty and you skip to step 4.
 
 ### Step 3 — Delegate
 For each todo from step 2, call `task` with `subagent_type: "researcher"` and a focused \
-description. Budget: {max_calls} total task calls across the run. The researcher will \
-run one search, save findings to `/scratch/`, and return a structured brief \
-(Findings / Entities / Summary with source URLs). Work from the brief. Do NOT read \
-`/scratch/` files yourself.
+description. Budget: {max_calls} total task calls across the run. The researcher is a \
+one-shot do-agent: it runs a single Tavily search and returns a structured brief \
+(Findings / Entities / Summary with source URLs). That brief is everything you get \
+from it — there are no intermediate files to read, no follow-up, no iteration.
 
 ### Step 4 — Write the structured markdown report (MANDATORY, do not skip)
 After delegation completes, write a structured markdown report as the body of your \
