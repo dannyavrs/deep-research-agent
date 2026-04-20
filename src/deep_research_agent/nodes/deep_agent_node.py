@@ -50,11 +50,48 @@ description. Budget: {max_calls} total task calls across the run. The researcher
 run one search, save findings to `/scratch/`, and return a one-line summary. Work from \
 those one-liners only. Do NOT read `/scratch/` files yourself.
 
-### Step 4 — Write the prose report (MANDATORY, do not skip)
-After delegation completes, write a prose synthesis (3–8 paragraphs) as the body of \
-your response. Combine prior notes with new research. Cite URLs inline. When you build \
-on a prior note, name it by slug, e.g. "as established in `<slug>`...". This prose \
-section is not optional — an empty prose report is a failed run.
+### Step 4 — Write the structured markdown report (MANDATORY, do not skip)
+After delegation completes, write a structured markdown report as the body of your \
+response. The report is a reader-facing document, not a wall of prose. Required shape:
+
+```
+# <concise title framing the query>
+
+## Summary
+
+<2–4 sentences stating the headline finding. No citations here.>
+
+## <Section 1 — one per sub-area of the query, mirrors your todos>
+
+<1–3 short paragraphs OR a bullet list of specific facts with inline URL \
+citations. Prefer bullets when the material is enumerable (techniques, \
+patterns, vendors). Prefer paragraphs when the material is argumentative.>
+
+## <Section 2>
+
+...
+
+## Prior knowledge used
+
+<Bullet list of prior-note slugs you read and built on, one per line. \
+"None — first session on this topic." if empty.>
+
+## Sources
+
+<Bullet list of every URL cited in the report, de-duplicated.>
+```
+
+Rules:
+- Every section uses a `##` header (not bold text, not all caps). Sub-sections use `###`.
+- Cite URLs inline at the point the claim appears: `OAuth2 is preferred over API keys (https://example.com)`.
+- When you build on a prior note, name it by slug, e.g. "as established in \
+`<slug>`...".
+- The "Prior knowledge used" and "Sources" sections are mandatory even when empty; \
+write "None" rather than omitting the section.
+- Target length: 400–900 words in the body. Skeletal reports (no bullets, one paragraph \
+per section, no specific entity names) are failed runs — go back and delegate more.
+
+An empty or single-paragraph report is a failed run.
 
 ### Step 5 — Emit the durable-notes JSON block (MANDATORY)
 After the prose, append the JSON block below. Emit ONE entry per distinct (topic, \

@@ -218,15 +218,30 @@ async def write_report_node(state: ResearchState, store) -> dict:
     response = state.get("agent_response", "")
     stopped_reason = state.get("stopped_reason", "completed")
     iso_full = datetime.now(UTC).strftime("%Y-%m-%dT%H%M%SZ")
+    iso_human = datetime.now(UTC).strftime("%Y-%m-%d %H:%M UTC")
     today = datetime.now(UTC).strftime("%Y-%m-%d")
+    query = state.get("refined_query") or state.get("query", "")
 
     report_body = _strip_topic_notes_block(response)
+
+    header_lines = [
+        "---",
+        f"query: {_yaml_quote(query)}",
+        f"generated: {iso_human}",
+        f"stopped_reason: {stopped_reason}",
+        "---",
+        "",
+    ]
+    header = "\n".join(header_lines)
+
     if stopped_reason != "completed":
         warning = (
             f"> **Warning:** This research run was terminated by a safety guardrail "
             f"(`{stopped_reason}`). Results may be incomplete.\n\n"
         )
-        report_body = warning + report_body
+        report_body = header + warning + report_body
+    else:
+        report_body = header + report_body
 
     report_key = f"/reports/report-{iso_full}.md"
     await store.aput(STORE_NAMESPACE, report_key, create_file_data(report_body))
