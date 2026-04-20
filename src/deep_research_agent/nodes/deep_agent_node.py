@@ -27,28 +27,40 @@ block is a failed run.
 
 ### Step 1 — Load prior knowledge
 Call `read_file` on `/knowledge/topics/_index.md`. If it returns a "file not found" \
-error, that is fine — it means this is the first-ever session. Continue to step 2 \
-regardless. Do NOT stop or hand back.
+error, the corpus is empty — continue to step 2 with "Prior notes loaded: (none)". \
+Do NOT stop or hand back.
 
 If the index exists, scan its rows. Each row is \
-`| slug | topic | section | description | created |`. Pick rows whose topic / section / \
-description match the current query, and `read_file` each one. Treat those notes as \
-BOTH context for your synthesis AND citable sources (you'll list them as `references` \
-in step 5). If a relevant note is weeks old and the query concerns recent changes, plan \
-fresh research for that area rather than trusting the stale note.
+`| slug | topic | section | description | created |`. Pick every row whose topic OR \
+section OR description is relevant to the current query, and `read_file` each one. \
+Be generous — loading a note that turns out not to be useful is free; missing one \
+makes you re-research ground the corpus already covers.
+
+**You will cite these loaded notes directly.** The slugs you read here are the \
+ground truth for step 2's gap analysis, step 4's "Prior knowledge used" section, and \
+step 5's `references` field. They are NOT hypothetical context — they are the \
+concrete prior-knowledge facts you MUST build on.
 
 Do NOT `ls /knowledge/topics/`. The index is authoritative.
 
-### Step 2 — Plan
-Call `write_todos` with one todo per distinct sub-area of the query that is not already \
-well-covered by a prior note. For a four-area query, write four todos. Always call \
-`write_todos` — even on the first-ever session.
+### Step 2 — Plan (gap analysis, not full research plan)
+**Invariant: a sub-area already covered by a loaded prior note becomes a CITATION, \
+not a todo.** Only create a todo for sub-areas where step 1 loaded NO matching note.
+
+Rule of thumb: if your query has sub-areas A, B, C, D and step 1 loaded notes \
+covering A and C, then `write_todos` contains exactly two items — B and D. Not four. \
+Re-researching A when you already have a note on A is a failed run: it duplicates \
+the corpus and wastes the subagent budget.
+
+Call `write_todos` with the list of true gaps. If every sub-area is covered by \
+a prior note, `write_todos` may be empty and you skip to step 4.
 
 ### Step 3 — Delegate
-For each todo, call `task` with `subagent_type: "researcher"` and a focused \
+For each todo from step 2, call `task` with `subagent_type: "researcher"` and a focused \
 description. Budget: {max_calls} total task calls across the run. The researcher will \
-run one search, save findings to `/scratch/`, and return a one-line summary. Work from \
-those one-liners only. Do NOT read `/scratch/` files yourself.
+run one search, save findings to `/scratch/`, and return a structured brief \
+(Findings / Entities / Summary with source URLs). Work from the brief. Do NOT read \
+`/scratch/` files yourself.
 
 ### Step 4 — Write the structured markdown report (MANDATORY, do not skip)
 After delegation completes, write a structured markdown report as the body of your \
@@ -73,8 +85,11 @@ patterns, vendors). Prefer paragraphs when the material is argumentative.>
 
 ## Prior knowledge used
 
-<Bullet list of prior-note slugs you read and built on, one per line. \
-"None — first session on this topic." if empty.>
+<One bullet per slug you read in step 1, plus what you drew from it. \
+Example: "- `langgraph-core-concepts-2026-04-20` — used for the StateGraph \
+definition and node/edge semantics; did not re-research." \
+Write "None — first session on this topic." ONLY if step 1 returned file-not-found \
+on the index. If you loaded any topic files, they MUST all appear here.>
 
 ## Sources
 
@@ -119,7 +134,9 @@ never overwrite a prior note; always write a new note and reference the old one.
 ```
 
 - `sources` — URLs found THIS session (from the researcher's findings)
-- `references` — slugs of prior notes you read and built on (empty list if none)
+- `references` — slugs of prior notes you read in step 1 that informed this note. \
+If step 1 loaded any relevant notes, this list is NOT empty. An empty `references` \
+when step 1 loaded relevant notes is a failed run — it breaks the corpus graph.
 - `note` — detailed. Future sessions read this instead of re-searching. Quality here \
 is the moat.
 
