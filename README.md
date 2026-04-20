@@ -11,7 +11,7 @@ This agent doesn't. It writes knowledge to a filesystem and reads it back on dem
 The key ideas:
 - **Progressive disclosure** — the agent uses `ls`, `read_file`, `grep` to fetch relevant context on demand, not load everything at once
 - **Two-tier storage** — `/scratch/` for ephemeral working memory, `/knowledge/` for persistent long-term memory backed by SQLite
-- **Filesystem-first** — subagents write full findings to files and return one-line summaries, keeping the planner's context small
+- **Filesystem-first** — subagents write full findings to `/scratch/` and return a structured brief (Findings / Entities / Summary, every item carrying a source URL) so the planner gets the specifics without ever loading the raw file
 
 ## How it works
 
@@ -97,6 +97,8 @@ Key lessons:
 - **The Deep Agents framework handles the hard parts.** FilesystemMiddleware, SubAgentMiddleware, TodoListMiddleware, SummarizationMiddleware — all auto-included. You configure, not implement.
 - **CompositeBackend strips route prefixes.** If your route is `/knowledge/`, then `StoreBackend` sees keys without that prefix. This cost hours of debugging.
 - **Prompt engineering for tool use is fragile.** Gemini Flash ignores instructions unless they're at the top, capitalized, and explicit. "IMPORTANT: Your VERY FIRST action must ALWAYS be: ls /knowledge/topics/" works. A polite suggestion in a subsection doesn't.
+- **The subagent return contract is the bottleneck — the raw file is a red herring.** v1.0 had subagents return a one-line summary and write everything to `/scratch/`, on the theory that the planner could pull from scratch when needed. The planner never did. So the topic notes shipped with `sources: []` and generic framing despite Tavily returning real URLs. v1.2 changed the return contract to a structured brief (Findings / Entities / Summary, every item with a source URL) without changing the rest of the system. Result: notes now carry real URLs (northflank.com, nhimg.org) and proper-noun entities (Northflank, OAuth2, MicroVMs, Akeyless) that downstream sessions can build on. The lesson: anything the planner doesn't see in the per-call return value might as well not exist.
+- **A regex with `[^`]*` is a time bomb in any system whose data sometimes contains markdown code identifiers.** A pre-existing parser silently dropped well-formed topic notes whenever the planner quoted code in backticks (`` `callable_agents` ``). v1.1 was almost certainly affected; v1.2's richer briefs surfaced the bug because the planner now mentions specific framework names more often. Brace-counting beats regex for nested or content-aware structures.
 
 ## License
 

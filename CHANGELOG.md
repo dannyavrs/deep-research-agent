@@ -4,6 +4,54 @@ Cross-session notes so the next Claude Code session can pick up where the last o
 
 ---
 
+## 2026-04-20 (session 6) — v1.2: structured brief contract + parser bug fix
+
+Session 5 shipped the no-overwrite reframe but reading the v1.1 e2e notes surfaced a content-quality issue that wasn't a mechanism problem: topic notes universally had `sources: []` and used generic framing ("companies use sandboxing") despite Tavily returning real URLs and specific facts. Diagnosis: the researcher subagent was contractually required to compress everything into a one-line summary under 100 chars — physically too small to carry URLs or proper nouns. The full content existed in `/scratch/subagent-raw.md` but the planner was instructed not to read scratch files. Net result: real material was retrieved, then stripped before handoff.
+
+### Shipped (v1.2 per `v1.2-researcher-spec.md`)
+
+- **Researcher prompt rewrite** (`src/deep_research_agent/subagents/researcher.py`) — replaced the one-line return contract with a structured brief: `## Findings` / `## Entities mentioned` / `## Summary`, every item carrying a `Source: <URL>`. Hard ceiling 1200 tokens, target 400–800. Raw content still goes to `/scratch/subagent-raw.md`. Planner prompt, JSON schema, middleware, and model are unchanged.
+- **Regression-guard test** (`tests/test_researcher_brief_format.py`) — four assertions on the prompt's required markers and that `get_researcher_subagent_spec()` returns the new prompt. Future prompt edits that revert the contract trip the test.
+- **Spec updates** — `CLAUDE.md` invariant now describes the brief contract; `docs/design.md` §Data flow step 4 + §Decisions-that-refine #9 reflect it; `docs/scope-guardrails.md` gains two guardrails ("brief, not one-liner" + "raw still goes to /scratch/"); `docs/tasks.md` gains Phase 2.6; `docs/post-v1-ideas.md` created with five deferred items including the Deep Agents auto-injected-tools mismatch and the general-purpose subagent gap.
+
+### Bug found and fixed during e2e verification
+
+The first verification run produced topic notes with real URLs and entities — the brief was working — but only **2 of S1's 4 emitted notes landed on disk**. Inspecting the S1 report file revealed a well-formed `topic_notes` JSON block with all four entries, including real URLs. Cause: `_extract_topic_notes` in `write_report.py` used a regex with `[^`]*`, which truncated at the first backtick. The planner often quotes code identifiers in markdown style (`` `callable_agents` ``, `` `task lists` ``), so the regex silently dropped any block whose notes mentioned code. v1.1 was almost certainly affected the same way; the symptom only became visible in v1.2 because the brief makes the planner more likely to quote specific (back-ticked) entities.
+
+Fix: replaced the single-shot regex with a brace-counting scanner that respects JSON string escapes (`src/deep_research_agent/nodes/write_report.py`). Two regression tests added (`tests/test_topic_notes_parser.py`).
+
+This was committed separately from the v1.2 contract change because the spec explicitly forbade touching `write_report.py`. The diagnosis-vs-fix split keeps the v1.2 commit scoped while still closing the loop on the moat working end-to-end.
+
+### E2E results
+
+Clean DB. Same demo query pair as v1.1 (sandboxing/credentials/orchestration/observability, then sandboxing+credentials deep dive).
+
+| | S1 (v1.1, session 5) | S2 (v1.1, session 5) | **S1 (v1.2)** | **S2 (v1.2)** |
+|---|---|---|---|---|
+| Elapsed | 23.1s | 20.1s | 28.4s | 17.6s |
+| Notes written | 4 decomposed | 2 referencing S1 | **4 decomposed (all landed)** | **2 referencing S1 by slug** |
+| Sources per note | `[]` (universal) | `[]` (universal) | **3 real URLs (avg)** | **3 real URLs (avg)** |
+| Specific entities in body | rare | rare | **MicroVMs, gVisor, OAuth2, Akeyless, Northflank, LangGraph, Anthropic, Microsoft Azure** | **OAuth2, Anthropic, MicroVMs** |
+| Cross-references | n/a | by slug | n/a | **by slug, both S2 notes cite S1** |
+| Total corpus after both | 6 notes (mostly empty `sources`) | — | — | **6 notes, all with real URLs, 2 with cross-refs** |
+
+S2 is faster than S1 again (17.6s vs 28.4s) — the moat works as the reframe described, AND the notes themselves are now substantive instead of skeletal.
+
+### Why this matters
+
+The v1.1 ship was a mechanism win (the corpus accumulates) but a content failure (nothing in the corpus was useful — empty `sources`, generic framing). v1.2 is the corresponding content win: the corpus that accumulates now contains specific cited facts that downstream sessions can actually build on. Combined with the v1.1 reframe, this is the first version where "the moat is accumulation" is true at both the mechanism and the content layer.
+
+### Next pickup
+
+User said this is the last update for this agent. Residual work lives in `docs/post-v1-ideas.md`:
+- Researcher prompt's "your only tool is tavily_search" mismatch (cosmetic)
+- General-purpose subagent definition (silent quality failure path)
+- Memory-as-constraint middleware (the "Criterion 4" cost-story work)
+- Sections within topic notes + `read_section` tool (vault-scale retrieval)
+- FTS5 over topic bodies (description-blur at ~20+ topics)
+
+---
+
 ## 2026-04-19 (session 5) — Reframe: no-overwrite, decomposition, accumulation-is-the-moat
 
 Session 4's e2e showed the cross-session memory mechanism worked but the *cost story* didn't (S2 was 4× slower than S1). Session 5 reframes the thesis and re-tunes to match it.
