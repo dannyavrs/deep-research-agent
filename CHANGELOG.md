@@ -4,6 +4,77 @@ Cross-session notes so the next Claude Code session can pick up where the last o
 
 ---
 
+## 2026-04-20 (session 8) — Ship: Sonnet planner, final-message fix, docs + diagrams
+
+Final session before v1 public ship. Swapped the planner to Claude Sonnet 4.6,
+surfaced and fixed a message-collection bug that only showed up under Sonnet's
+output shape, and ran the full cold→warm demo pair to produce ship-ready
+artifacts.
+
+### Shipped
+
+- **`.env`**: `MAIN_AGENT_MODEL=anthropic/claude-sonnet-4.6` (subagent stays on Flash).
+- **`src/deep_research_agent/nodes/deep_agent_node.py`**: replaced
+  `last_message.content` with `_collect_final_assistant_text(messages)` — walks
+  backward to find the last tool message, then concatenates every AIMessage
+  emitted after it. Handles both `str` and list-of-block content shapes. This
+  was required for Sonnet, which splits prose and the `topic_notes` JSON block
+  across separate assistant messages; Flash packed them into one. Before the
+  fix, Sonnet runs produced reports with only YAML frontmatter because the
+  strip step removed the only content the node saw.
+- **`scripts/inspect_last_message.py`**: tiny helper that runs one query and
+  prints the raw `agent_response`. Catches this class of bug in seconds when
+  switching planner models.
+- **`README.md`**: rewritten for the current architecture. Two Mermaid diagrams
+  (outer graph + filesystem layout). Out-of-date "ls /knowledge/topics/" demo
+  replaced with the actual cold→warm demo from this session.
+- **`CHANGELOG.md`**: this entry.
+
+### Demo e2e — Sonnet planner + Flash researcher
+
+Clean `langgraph.db`. Cold S1 on LangGraph fundamentals, then warm S2 on
+LangGraph-vs-CrewAI comparison.
+
+| | Chat calls | Planner tokens | Subagent tokens | **Total** |
+|---|---:|---:|---:|---:|
+| S1 (cold, empty corpus) | 12 | 91K | 7K | **98K** |
+| S2 (warm, S1 notes loaded) | 21 | 195K | 16K | **211K** |
+
+Cross-session reuse proofs on the S2 run:
+
+1. **Trace**: `read_file` on `_index.md` then on both S1 LangGraph notes,
+   before any `task` dispatch.
+2. **Inline slug citation in prose**: *"as established in
+   `langgraph-core-concepts-2026-04-20`"*.
+3. **"Prior knowledge used" section** names both S1 slugs with a specific
+   "what I drew from it" annotation — not the rote "None — first session"
+   failure mode seen with Flash.
+4. **`references` frontmatter field populated**: the S2 comparison note
+   references 2 S1 slugs + 3 same-session sibling slugs. The corpus is now
+   a graph, not a flat pile.
+5. **No redundant re-research**: S2 only delegated `task` calls for CrewAI
+   and the comparison — LangGraph sub-areas were cited from S1 without a
+   fresh Tavily search.
+
+### Residual issue (not a blocker)
+
+Sonnet emits the `topic_notes` JSON block twice per run. The immutable-note
+policy handles it correctly via `-2` disambiguation so no content is lost, but
+the index ends up with duplicate rows. A one-line prompt tighten ("emit the
+JSON block exactly once, at the very end") will fix it on a future pass. Noted
+in `docs/post-v1-ideas.md`-style deferral.
+
+### Close-out
+
+Project is done. Pushed to origin/main. Eleven commits since the v1 ship —
+the sequence tells the full story: v1.1 topic index → v1.1 reframe
+(no-overwrite, accumulation-is-the-moat) → v1.2 brief contract → v1.2 parser
+fix → structured markdown reports → planner-uses-prior-notes fix → v1.3
+researcher restriction (−87% tokens) → Sonnet planner swap → final-message
+fix → ship notes.
+
+---
+
 ## 2026-04-20 (session 7) — v1.3: researcher restricted to do-only (token cost cut 87%)
 
 Session 6 verified the brief contract worked but left the question of whether remaining
