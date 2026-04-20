@@ -19,19 +19,67 @@ _INDEX_HEADER = (
 )
 
 
+def _find_topic_notes_block(response: str) -> tuple[int, int] | None:
+    """Locate the ```json ... ``` fence containing the topic_notes JSON.
+
+    Brace-counts to find the closing fence so backticks inside note text
+    (markdown-style `code` identifiers) don't truncate the match.
+    """
+    fence_open = re.search(r'```json\s*', response)
+    if fence_open is None:
+        return None
+    start = fence_open.end()
+    depth = 0
+    in_string = False
+    escape = False
+    for i in range(start, len(response)):
+        ch = response[i]
+        if escape:
+            escape = False
+            continue
+        if ch == "\\" and in_string:
+            escape = True
+            continue
+        if ch == '"':
+            in_string = not in_string
+            continue
+        if in_string:
+            continue
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                json_end = i + 1
+                fence_close = re.search(r'\s*```', response[json_end:])
+                if fence_close is None:
+                    return None
+                return fence_open.start(), json_end + fence_close.end()
+    return None
+
+
 def _extract_topic_notes(response: str) -> list[dict]:
-    match = re.search(r'```json\s*(\{[^`]*"topic_notes"[^`]*\})\s*```', response, re.DOTALL)
-    if not match:
+    span = _find_topic_notes_block(response)
+    if span is None:
+        return []
+    block = response[span[0]:span[1]]
+    json_match = re.search(r'\{.*\}', block, re.DOTALL)
+    if json_match is None:
         return []
     try:
-        data = json.loads(match.group(1))
+        data = json.loads(json_match.group(0))
+        if "topic_notes" not in data:
+            return []
         return data.get("topic_notes", [])
     except (json.JSONDecodeError, AttributeError):
         return []
 
 
 def _strip_topic_notes_block(response: str) -> str:
-    return re.sub(r'```json\s*\{[^`]*"topic_notes"[^`]*\}\s*```', "", response).rstrip()
+    span = _find_topic_notes_block(response)
+    if span is None:
+        return response
+    return (response[:span[0]] + response[span[1]:]).rstrip()
 
 
 def _yaml_quote(value: str) -> str:
